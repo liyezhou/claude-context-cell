@@ -4,7 +4,20 @@ A mod for Claude Code that puts a small meter beside the message box: how full t
 window is, how many turns are likely left before it compacts, how long the prompt cache stays
 warm, and what the session has cost. Click the meter for a card with the detail.
 
-It is written for the Claude desktop app's Code tab and also draws in a terminal session.
+![The card open above the message box, with the meter beside it](docs/screenshot.png)
+
+That card is the session this mod was built in. Most of the build was the last two days: the
+**Cycle** row, about $95 at API list prices (the session's all-time figure also covers
+unrelated work done in it earlier). If the mod is useful to you, a donation towards that is
+very welcome.
+
+## Where it works
+
+- **The Claude desktop app's Code tab**, which it was written for.
+- **`claude` in a terminal.** The meter and card draw the same. Clicking the meter and
+  resting the pointer on a bar need a terminal that reports the mouse (iTerm2, Ghostty,
+  WezTerm, kitty and most others).
+- Not in the VS Code extension, the mobile apps or claude.ai, which don't load mods.
 
 ## What it shows
 
