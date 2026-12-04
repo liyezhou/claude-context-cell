@@ -9,7 +9,7 @@ warm, and what the session has cost. Click the meter for a card with the detail.
 That card is the session this mod was built in. Most of the build was the last two days: the
 **Cycle** row, about $95 at API list prices (the session's all-time figure also covers
 unrelated work done in it earlier). If the mod is useful to you, a donation towards that is
-very welcome.
+very welcome: [sponsor on GitHub](https://github.com/sponsors/liyezhou).
 
 ## Where it works
 
