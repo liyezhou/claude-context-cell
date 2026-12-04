@@ -1,0 +1,13 @@
+{
+  "name": "claude-context-cell",
+  "owner": {
+    "name": "liyezhou"
+  },
+  "plugins": [
+    {
+      "name": "context-cell",
+      "source": "./",
+      "description": "A context, cache and cost meter beside the message box, with a card of daily and hourly costs by model"
+    }
+  ]
+}

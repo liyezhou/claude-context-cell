@@ -1,0 +1,20 @@
+{
+  "name": "context-cell",
+  "version": "0.2.0",
+  "description": "A context, cache and cost meter beside the message box, with a card of daily and hourly costs by model",
+  "author": {
+    "name": "liyezhou",
+    "url": "https://github.com/liyezhou"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/liyezhou/claude-context-cell",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "colorBlindSafe": {
+      "type": "boolean",
+      "title": "Colour-blind safe chart colours",
+      "description": "Use model colours that stay apart for red-green and blue-yellow colour blindness (deeper violet and green beside bright blue and orange).",
+      "default": false
+    }
+  }
+}
