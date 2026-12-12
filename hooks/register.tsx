@@ -1,6 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
+import { checkScheme, light } from './scheme'
+
 import type {
   AgentSpend,
   Agents,
@@ -328,7 +330,8 @@ const hourName = (at: Date) =>
 
 // Each model family's colour in the charts (Fable purple, Opus blue, Sonnet
 // orange, Haiku green; fixed colours, not the theme's, picked for the dark
-// card); one not named here takes the last. The bright set by default; with
+// card, with deeper ones for the light card); one not named here takes the
+// last. The bright set by default; with
 // the colorBlindSafe option, one checked for colour-blind viewers on the dark
 // card, each clashing pair (purple and blue, orange and green) a light and a
 // deep colour.
@@ -344,7 +347,16 @@ const SAFE_COLORS: Record<string, string> = {
   sonnet: '#dd881b',
   haiku: '#21763c',
 }
+const LIGHT_COLORS: Record<string, string> = {
+  fable: '#7c3aed',
+  opus: '#2563eb',
+  sonnet: '#ea580c',
+  haiku: '#16a34a',
+}
 let MODEL_COLORS = BRIGHT_COLORS
+const modelColor = (name: string) =>
+  (MODEL_COLORS === BRIGHT_COLORS && light() ? LIGHT_COLORS : MODEL_COLORS)[name] ??
+  OTHER_COLOR
 const OTHER_COLOR = 'inactive'
 
 // The days by model family, or null where missing or malformed.
@@ -378,7 +390,7 @@ const stackOf = (
     : {
         parts: stacks.map(row => row.map(usd => usd / peak)),
         names: models,
-        colors: models.map(name => MODEL_COLORS[name] ?? OTHER_COLOR),
+        colors: models.map(modelColor),
       }
 const keyOf = (stack: { names: string[]; colors: string[] }): Seg[] =>
   stack.names.flatMap((name, index) => [
@@ -613,6 +625,7 @@ export const register: Register = (on, options) => {
     await announce($)
     void refresh($).catch(() => {})
     void refreshStats($).catch(() => {})
+    void checkScheme($).catch(() => false)
     isShown = await read($, open).catch(() => false)
 
     // The countdown moves with the clock, not with any event.
@@ -627,6 +640,11 @@ export const register: Register = (on, options) => {
         (isNewDay || isLive || isPending || Date.now() - spawnedAt < LIVE_MS)
       ) {
         void refreshStats($).catch(() => {})
+      }
+
+      // The system's look can change under an open card (at sunset, say).
+      if (isShown) {
+        void checkScheme($).catch(() => false)
       }
 
       return $.ui.invalidate('ui.render')
@@ -718,6 +736,7 @@ export const register: Register = (on, options) => {
       await close($)
     } else {
       isShown = true
+      await checkScheme($).catch(() => false)
       await update($, open, () => true)
       await refreshStats($).catch(() => {})
     }

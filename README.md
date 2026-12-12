@@ -93,7 +93,15 @@ Change it from the plugin's settings in the config menu, or under `pluginConfigs
 ## Commands
 
 - `/account-usage` opens a side pane with each account's weekly meter and every session's share
-  of it. It needs the optional usage poller below; without it the pane lists nothing.
+  of it. It needs the optional usage poller below; without it the pane lists nothing. On the
+  desktop app and in the terminal it has a button for each account and for this week or last,
+  over charts: the week adding up (the meter, this Mac's share and an even pace), daily and hourly
+  bars stacked by session, and a session table. Click a day to see its hours, or a session to
+  pick it out.
+
+The charts' colours have a dark and a light set. The mod asks macOS which appearance is on
+(`defaults read -g AppleInterfaceStyle`) when the card or pane opens, so it assumes the app follows
+the system appearance. Elsewhere it keeps the dark set.
 
 ## Optional: plan percentages
 

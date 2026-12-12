@@ -1,7 +1,16 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Account, AccountReport, AccountSession, AccountState } from '../types'
+import { checkScheme, light } from './scheme'
+
+import type {
+  Account,
+  AccountReport,
+  AccountSession,
+  AccountState,
+  AccountWeek,
+  UsageView,
+} from '../types'
 
 // The account-wide view: what every session on this Mac has taken of each
 // account's weekly limit since it reset, beside the meter itself. One session's
@@ -63,6 +72,70 @@ const figure = (from: Record<string, unknown>, key: string) => {
 
 const list = (value: unknown) => (Array.isArray(value) ? value : [])
 
+const numbers = (value: unknown) =>
+  list(value).filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
+
+const asSession = (session: unknown): AccountSession[] => {
+  const desk = asRecord(session)
+  const usd = desk === undefined ? undefined : figure(desk, 'usd')
+
+  return desk === undefined || typeof desk.title !== 'string' || usd === undefined
+    ? []
+    : [
+        {
+          title: desk.title,
+          usd,
+          points: figure(desk, 'points') ?? null,
+          isCurrent: desk.isCurrent === true,
+          isAssumed: desk.isAssumed === true,
+        },
+      ]
+}
+
+// One week hour by hour, or nothing where it is not as expected.
+const asWeek = (value: unknown): AccountWeek[] => {
+  const week = asRecord(value)
+  const start = week === undefined ? undefined : figure(week, 'start')
+  const end = week === undefined ? undefined : figure(week, 'end')
+
+  if (week === undefined || start === undefined || end === undefined) {
+    return []
+  }
+
+  return [
+    {
+      label: typeof week.label === 'string' ? week.label : '',
+      start,
+      end,
+      nowHour: figure(week, 'nowHour') ?? null,
+      usd: figure(week, 'usd') ?? 0,
+      sessions: list(week.sessions).flatMap(asSession),
+      spend: list(week.spend).flatMap((one): [number, number, number][] => {
+        const cell = numbers(one)
+
+        return cell.length === 3 ? [[cell[0] ?? 0, cell[1] ?? 0, cell[2] ?? 0]] : []
+      }),
+      meter: list(week.meter).flatMap((one): [number, number][] => {
+        const cell = numbers(one)
+
+        return cell.length === 2 ? [[cell[0] ?? 0, cell[1] ?? 0]] : []
+      }),
+      days: list(week.days).flatMap(one => {
+        const day = asRecord(one)
+        const first = day === undefined ? undefined : figure(day, 'first')
+        const count = day === undefined ? undefined : figure(day, 'count')
+
+        return day === undefined ||
+          typeof day.label !== 'string' ||
+          first === undefined ||
+          count === undefined
+          ? []
+          : [{ label: day.label, short: typeof day.short === 'string' ? day.short : day.label, first, count }]
+      }),
+    },
+  ]
+}
+
 // What scripts/account.py printed, less whatever in it is not as expected.
 const asReport = (stdout: string): AccountReport | undefined => {
   let from: Record<string, unknown> | undefined
@@ -92,6 +165,15 @@ const asReport = (stdout: string): AccountReport | undefined => {
         meter: figure(row, 'meter') ?? null,
         meterAt: figure(row, 'meterAt') ?? null,
         resetsAt: figure(row, 'resetsAt') ?? null,
+        dark: (() => {
+          const dark = asRecord(row.dark)
+
+          return dark === undefined
+            ? null
+            : { reason: String(dark.reason ?? 'unknown'), since: figure(dark, 'since') ?? null }
+        })(),
+        isStale: row.isStale === true,
+        weeks: list(row.weeks).flatMap(asWeek),
         scoped: list(row.scoped).flatMap(limit => {
           const scope = asRecord(limit)
           const percent = scope === undefined ? undefined : figure(scope, 'percent')
@@ -104,22 +186,7 @@ const asReport = (stdout: string): AccountReport | undefined => {
         usd: figure(row, 'usd') ?? 0,
         points: figure(row, 'points') ?? null,
         gap: figure(row, 'gap') ?? null,
-        sessions: list(row.sessions).flatMap((session): AccountSession[] => {
-          const desk = asRecord(session)
-          const usd = desk === undefined ? undefined : figure(desk, 'usd')
-
-          return desk === undefined || typeof desk.title !== 'string' || usd === undefined
-            ? []
-            : [
-                {
-                  title: desk.title,
-                  usd,
-                  points: figure(desk, 'points') ?? null,
-                  isCurrent: desk.isCurrent === true,
-                  isAssumed: desk.isAssumed === true,
-                },
-              ]
-        }),
+        sessions: list(row.sessions).flatMap(asSession),
         hours: list(row.hours).flatMap(hour => {
           const slot = asRecord(hour)
           const start = slot === undefined ? undefined : figure(slot, 'at')
@@ -166,12 +233,29 @@ const titled = (session: AccountSession) =>
 
 // "65.5% of the week used · resets Tue 17:00, in 3d 19h"
 const headline = (one: Account, now: number) =>
-  one.meter === null
+  one.isStale === true
+    ? `the week reset with no reading since${one.meterAt === null ? '' : ` (last ${when(one.meterAt)})`}`
+    : one.meter === null
     ? 'no meter reading'
     : `${one.meter.toFixed(1)}% of the week used` +
       (one.resetsAt === null
         ? ''
         : ` · resets ${when(one.resetsAt)}, in ${until(one.resetsAt - now)}`)
+
+// Where the poller has stopped reading the account: since when, and why.
+const darkNote = (one: Account, now: number) => {
+  const since = one.dark?.since ?? one.meterAt
+
+  if (one.dark === null || one.dark === undefined) {
+    return one.meterAt !== null && now - one.meterAt > 30 * 60_000
+      ? `The meter was last read ${when(one.meterAt)}; the poller has not read it since.`
+      : null
+  }
+
+  return `The poller cannot read this account (${one.dark.reason})${
+    since === null ? '' : ` since ${when(since)}`
+  }; its figures are from ${one.meterAt === null ? 'no reading' : when(one.meterAt)}. Sign its login in again.`
+}
 
 // What is left of the meter once the sessions here are taken off it.
 const rest = (one: Account) =>
@@ -195,6 +279,7 @@ const asText = (report: AccountReport, now: number) =>
 
       return [
         `${named(one.name)}: ${headline(one, now)}`,
+        ...(darkNote(one, now) === null ? [] : [`  ${darkNote(one, now)}`]),
         ...shown.map(
           session => `  ${titled(session)}  ${dollars(session.usd)}  ${share(session.points)}`,
         ),
@@ -273,6 +358,7 @@ export function account(on: Parameters<Register>[0]) {
     const { isPlaced } = await $.ui.open({ id: PANE, title: TITLE })
 
     if (isPlaced) {
+      void checkScheme($).catch(() => false)
       void refresh($).catch(() => {})
 
       return { text: 'Account usage opened in a pane.' }
@@ -295,6 +381,23 @@ export function account(on: Parameters<Register>[0]) {
     const now = await read($, state)
     const clock = await $.clock.now()
     const report = now?.report ?? null
+    // The terminal and the desktop app draw the charts; elsewhere the pane is
+    // the plain list it was.
+    const Client = e.surface === 'terminal' || e.surface === 'desktop' ? $.ui.resolve(e).Client : undefined
+    const hasCharts = Client !== undefined
+    const accounts = report?.accounts ?? []
+    const pickedAccount =
+      accounts.find(one => one.name === now?.pick?.account) ??
+      accounts.find(one => one.name === 'personal') ??
+      accounts[0]
+    const pickedWeek = Math.max(0, Math.min((pickedAccount?.weeks?.length ?? 1) - 1, now?.pick?.week ?? 0))
+    const pick = (account: string, week: number) =>
+      update($, state, (was): AccountState => ({
+        status: was?.status ?? 'ready',
+        report: was?.report ?? null,
+        fault: was?.fault ?? null,
+        pick: { account, week },
+      }))
 
     const line = (label: string, cost: string, part: string, isStrong = false, isQuiet = false) => (
       <Box flexDirection="row">
@@ -365,8 +468,72 @@ export function account(on: Parameters<Register>[0]) {
       )
     }
 
+    const charts = (one: Account) => {
+      const week = one.weeks?.[pickedWeek]
+
+      if (week === undefined || Client === undefined) {
+        return section(one)
+      }
+
+      const view: UsageView = {
+        account: one.name,
+        week,
+        usdPerPoint: one.usdPerPoint,
+        meterNow: one.meter,
+        isCurrent: pickedWeek === 0,
+        now: clock,
+        columns: Math.max(40, e.props.bodyColumns - 2),
+        isLight: light(),
+      }
+      const note = darkNote(one, clock)
+
+      return (
+        <Box flexDirection="column" marginBottom={1}>
+          {note !== null && <Text color="warning">{note}</Text>}
+          {one.scoped.length > 0 && pickedWeek === 0 && (
+            <Text dimColor>
+              {one.scoped.map(scope => `${scope.name} ${scope.percent.toFixed(1)}% of its own allowance`).join(' · ')}
+            </Text>
+          )}
+          <Client
+            key={`usage-${one.name}-${pickedWeek}`}
+            module="./usage.tsx"
+            props={view}
+            width={view.columns}
+          />
+        </Box>
+      )
+    }
+
+    const tabs = (
+      <Box flexDirection="row" justifyContent="space-between" marginBottom={1}>
+        <Box flexDirection="row" gap={1}>
+          {accounts.map(one => (
+            <Button
+              key={`account-${one.name}`}
+              label={`${named(one.name)}${one.meter === null ? '' : ` · ${one.meter.toFixed(1)}%`}`}
+              variant={one.name === pickedAccount?.name ? 'primary' : 'secondary'}
+              onPress={() => pick(one.name, pickedWeek)}
+            />
+          ))}
+        </Box>
+        <Box flexDirection="row" gap={1}>
+          {(pickedAccount?.weeks ?? []).map((week, index) => (
+            <Button
+              key={`week-${index}`}
+              label={week.label}
+              variant={index === pickedWeek ? 'primary' : 'secondary'}
+              onPress={() => pick(pickedAccount?.name ?? '', index)}
+            />
+          ))}
+        </Box>
+      </Box>
+    )
+
     return (
       <Box flexDirection="column" paddingX={1}>
+        {report !== null && hasCharts && accounts.length > 0 && tabs}
+        {report !== null && hasCharts && pickedAccount !== undefined && charts(pickedAccount)}
         {report === null && (
           <Text dimColor>
             {now?.status === 'failed'
@@ -374,7 +541,7 @@ export function account(on: Parameters<Register>[0]) {
               : 'Reading every session’s transcripts…'}
           </Text>
         )}
-        {report !== null && report.accounts.map(section)}
+        {report !== null && !hasCharts && report.accounts.map(section)}
         {report !== null && report.accounts.length === 0 && (
           <Text dimColor>The usage poller has no account to show.</Text>
         )}

@@ -415,7 +415,8 @@ test('a click on the meter opens the card and reads the transcript afresh', asyn
   }))
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_ROOT: '/mods/context-cell' } }))
   on('process.run', (_, e) => {
-    ran.push(e.argv)
+    // The light-or-dark check is not the reader.
+    if (e.argv[0] !== 'defaults') ran.push(e.argv)
 
     return {
       value: {

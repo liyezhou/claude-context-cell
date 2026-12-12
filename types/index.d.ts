@@ -259,11 +259,35 @@ export type AccountSession = {
   isAssumed: boolean
 }
 
+// One week of an account, hour by hour, for the pane's charts. Hours are
+// counted from `start` (0 to 167). spend: [hour, session index, dollars];
+// meter: [hour, percent], the meter's last reading in that hour; days: the
+// calendar days the week spans, each from its first hour (negative for the
+// day the week starts in) for `count` hours; nowHour: the hour now is in,
+// null for a week that has ended.
+export type AccountWeek = {
+  label: string
+  start: number
+  end: number
+  nowHour: number | null
+  usd: number
+  sessions: AccountSession[]
+  spend: [number, number, number][]
+  meter: [number, number][]
+  days: { label: string; short: string; first: number; count: number }[]
+}
+
+// dark: the poller's last run for the account failed, why and since when;
+// isStale: the reset has passed with no reading since, so `meter` is null and
+// the last reading belongs to the week before.
 export type Account = {
   name: string
   meter: number | null
   meterAt: number | null
   resetsAt: number | null
+  dark?: { reason: string; since: number | null } | null
+  isStale?: boolean
+  weeks?: AccountWeek[]
   scoped: { name: string; percent: number }[]
   usdPerPoint: number | null
   usd: number
@@ -282,10 +306,26 @@ export type AccountReport = {
 
 // What the account pane draws: the last report, and whether another is on
 // its way or failed.
+// pick: the account and week the pane shows (0 this week, 1 the one before).
 export type AccountState = {
   status: 'reading' | 'ready' | 'failed'
   report: AccountReport | null
   fault: string | null
+  pick?: { account: string; week: number }
+}
+
+// What the pane's chart module draws: one account's week.
+export type UsageView = {
+  account: string
+  week: AccountWeek
+  usdPerPoint: number | null
+  meterNow: number | null
+  isCurrent: boolean
+  // Now, in epoch milliseconds, and the room the pane gives the charts.
+  now: number
+  columns: number
+  // Whether the app is in light mode, for the charts' fixed colours.
+  isLight?: boolean
 }
 
 declare module 'claude-code' {

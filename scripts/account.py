@@ -13,7 +13,11 @@ it prints, as JSON:
   list price, and that spend as points of the meter (dollars over the rate
   calibrate.py measured);
 - what the meter moved beyond that, and the hours it did so in: use on
-  another device, or the rate being off.
+  another device, or the rate being off;
+- this week and the one before it hour by hour, for the pane's charts: each
+  session's spend in each hour, the meter's reading at the end of each hour,
+  and the calendar days the week spans;
+- whether the poller has gone dark, and since when.
 
 A response is counted once, in the transcript that was made first of those
 holding it (a fork and a rewind copy rows into a new one). A transcript is
@@ -46,10 +50,11 @@ APP = os.path.expanduser("~/Library/Application Support")
 LOG = os.environ.get("CONTEXT_CELL_LOG") or os.path.expanduser("~/.local/share/context-cell/turns.jsonl")
 CACHE = os.environ.get("CONTEXT_CELL_CACHE") or os.path.expanduser("~/.cache/context-cell")
 KEPT = os.path.join(CACHE, "account.pickle")
-VERSION = 1
+VERSION = 2
 WEEK = 7 * 86400
-# Rows older than this are of no window that is still open.
-KEEP = 8 * 86400
+# Rows older than this are of neither window the pane shows (this week and
+# the one before), with a day to spare.
+KEEP = 15 * 86400
 # An hour is named where the meter moved this many points past the spend here,
 # and called quiet where the spend here was under QUIET points.
 HOUR_GAP = 0.4
@@ -215,6 +220,99 @@ def meter(account):
         return None
 
 
+def dark(account):
+    """{reason, since} where the poller's last run for the account failed."""
+    try:
+        with open(os.path.join(POLLS, account + ".state.json"), encoding="utf-8") as kept:
+            state = json.load(kept)
+    except Exception:
+        return None
+    if state.get("last_ok") is not False:
+        return None
+    since = state.get("dark_since")
+    return {"reason": str(state.get("last_reason") or "unknown"),
+            "since": round(since * 1000) if isinstance(since, (int, float)) else None}
+
+
+def readings(account, since):
+    """{hour index (epoch hours): percent} the meter read last in each hour
+    from `since` on. Each line's time leads it, so only the last line of an
+    hour is parsed."""
+    last = {}
+    try:
+        with open(os.path.join(POLLS, account + ".jsonl"), "rb") as kept:
+            data = kept.read()
+    except OSError:
+        return {}
+    for line in data.split(b"\n"):
+        try:
+            at = int(line[7:line.index(b",")])
+        except ValueError:
+            continue
+        if at >= since:
+            last[at // 3600] = line
+    out = {}
+    for hour, line in last.items():
+        try:
+            row = json.loads(line)
+            week = (row.get("raw") or {}).get("seven_day") or row["seven_day"]
+            percent = week.get("utilization_precise")
+            percent = week["utilization"] if percent is None else percent
+        except Exception:
+            continue
+        if isinstance(percent, (int, float)):
+            out[hour] = percent
+    return out
+
+
+def days_of(start):
+    """The calendar days, in this Mac's time, a week from `start` spans: each
+    one's label and the index (hours from `start`) of its first hour."""
+    days = []
+    local = dt.datetime.fromtimestamp(start).astimezone()
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    while midnight.timestamp() < start + WEEK:
+        after = (midnight + dt.timedelta(days=1, hours=2)).replace(hour=0)
+        days.append({
+            "label": midnight.strftime("%a %-d %b"),
+            "short": midnight.strftime("%a"),
+            "first": round((midnight.timestamp() - start) / 3600),
+            "count": round((after.timestamp() - midnight.timestamp()) / 3600),
+        })
+        midnight = after
+    return days
+
+
+def week_of(start, now, sessions, meter_hours, rate, label):
+    """One week for the pane: its sessions costliest first, their spend hour
+    by hour as [hour, session, dollars], and the meter hour by hour."""
+    first = int(start // 3600)
+    order = sorted(sessions.values(), key=lambda desk: -desk[1])
+    order = [desk for desk in order if desk[1] >= 0.005]
+    spend = []
+    for index, desk in enumerate(order):
+        for hour, usd in desk[4].items():
+            if usd >= 0.0005:
+                spend.append([hour - first, index, round(usd, 3)])
+    spend.sort()
+    return {
+        "label": label,
+        "start": round(start * 1000),
+        "end": round((start + WEEK) * 1000),
+        "nowHour": int((now - start) // 3600) if start <= now < start + WEEK else None,
+        "usd": round(sum(desk[1] for desk in order), 2),
+        "sessions": [{"title": title, "usd": round(usd, 2),
+                      "points": round(usd / rate, 2) if rate else None,
+                      "isCurrent": is_current, "isAssumed": is_assumed}
+                     for title, usd, is_current, is_assumed, _hours in order],
+        "spend": spend,
+        "meter": [[hour - first, round(percent, 2)]
+                  for hour, percent in sorted(meter_hours.items())
+                  if first <= hour < first + 168],
+        "days": days_of(start),
+    }
+
+
 def main():
     now = dt.datetime.now(dt.timezone.utc).timestamp()
     current = sys.argv[1] if len(sys.argv) > 1 else None
@@ -263,6 +361,16 @@ def main():
 
     files = transcripts(now - KEEP)
 
+    # starts: {account: the start of its current week}. A reset the poller has
+    # not read past (it went dark) is moved on a week at a time to now.
+    starts, stale = {}, set()
+    for name, read in meters.items():
+        start = read["start"]
+        while start + WEEK <= now:
+            start += WEEK
+            stale.add(name)
+        starts[name] = start
+
     def born(path):
         try:
             at = os.stat(path)
@@ -272,6 +380,9 @@ def main():
 
     # desks: {account: {record or session: [title, dollars, is current]}}
     desks, hours, loose, seen = {}, {}, {}, set()
+    # weeks: {account: (this week's desks, last week's)}, each desk as above
+    # with its spend by epoch hour.
+    weeks = {}
     for path in sorted(files, key=born):
         sid = session_of(path)
         own = owner.get(sid)
@@ -280,11 +391,20 @@ def main():
         if account is None and own is None:
             account = assumed(os.path.relpath(path, PROJECTS).split(os.sep)[0])
             is_assumed = account is not None
-        start = meters[account]["start"] if account in meters else now - WEEK
+        start = starts.get(account, now - WEEK)
         for mid, (at, usd) in files[path].items():
             if mid in seen:
                 continue
             seen.add(mid)
+            if account is not None and at >= start - WEEK:
+                which = 0 if at >= start else 1
+                key = own[1] if own else ("" if is_assumed else sid)
+                desk = weeks.setdefault(account, ({}, {}))[which].setdefault(
+                    key, [own[2] if own else os.path.relpath(path, PROJECTS).split(os.sep)[0],
+                          0.0, False, is_assumed, {}])
+                desk[1] += usd
+                desk[2] = desk[2] or sid == current
+                desk[4][int(at // 3600)] = desk[4].get(int(at // 3600), 0.0) + usd
             if at < start:
                 continue
             if account is None:
@@ -308,8 +428,9 @@ def main():
         mine = sorted(desks.get(name, {}).values(), key=lambda desk: -desk[1])
         usd = sum(desk[1] for desk in mine)
         points = usd / rate if rate else None
+        is_stale = name in stale
         named_hours = []
-        if read is not None and rate:
+        if read is not None and rate and not is_stale:
             try:
                 moved = calibrate.moves(name, read["start"])
             except Exception:
@@ -322,17 +443,26 @@ def main():
                                         "isQuiet": spent.get(hour, 0.0) / rate < QUIET})
             named_hours = sorted(sorted(named_hours, key=lambda hour: -hour["points"])[:HOURS],
                                  key=lambda hour: hour["at"])
+        start = starts.get(name, now - WEEK)
+        series = readings(name, start - WEEK) if read else {}
+        this, last = weeks.get(name, ({}, {}))
+        current_meter = None if read is None or is_stale else read["percent"]
         accounts.append({
             "name": name,
-            "meter": read["percent"] if read else None,
+            "meter": current_meter,
             "meterAt": round(read["at"] * 1000) if read else None,
-            "resetsAt": round(read["resets"] * 1000) if read else None,
-            "startedAt": round(read["start"] * 1000) if read else None,
-            "scoped": read["scoped"] if read else [],
+            "resetsAt": round((start + WEEK) * 1000) if read else None,
+            "startedAt": round(start * 1000) if read else None,
+            "dark": dark(name),
+            "isStale": is_stale,
+            "weeks": [week_of(start, now, this, series, rate, "This week"),
+                      week_of(start - WEEK, now, last, series, rate, "Last week")],
+            "scoped": read["scoped"] if read and not is_stale else [],
             "usdPerPoint": rate,
             "usd": round(usd, 2),
             "points": round(points, 1) if points is not None else None,
-            "gap": round(read["percent"] - points, 1) if read and points is not None else None,
+            "gap": (round(current_meter - points, 1)
+                    if current_meter is not None and points is not None else None),
             "sessions": [{"title": title, "usd": round(spent, 2),
                           "points": round(spent / rate, 1) if rate else None,
                           "isCurrent": is_current, "isAssumed": is_assumed}
